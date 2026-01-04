@@ -1,0 +1,84 @@
+services:
+  app:
+    build: .
+    container_name: webhook-processor
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://user:password@postgres:5432/webhooks
+      - REDIS_URL=redis://redis:6379/0
+      - APP_ENV=development
+      - LOG_LEVEL=INFO
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-whsec_test}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - webhook-network
+
+  worker:
+    build: .
+    container_name: webhook-worker
+    command: celery -A app.workers.tasks worker --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://user:password@postgres:5432/webhooks
+      - REDIS_URL=redis://redis:6379/0
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-whsec_test}
+    depends_on:
+      - app
+      - redis
+      - postgres
+    networks:
+      - webhook-network
+
+  beat:
+    build: .
+    container_name: webhook-beat
+    command: celery -A app.workers.tasks beat --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://user:password@postgres:5432/webhooks
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - webhook-network
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: webhook-postgres
+    environment:
+      - POSTGRES_USER=user
+      - POSTGRES_PASSWORD=password
+      - POSTGRES_DB=webhooks
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U user -d webhooks" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - webhook-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: webhook-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - webhook-network
+
+networks:
+  webhook-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
